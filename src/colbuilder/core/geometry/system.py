@@ -315,27 +315,48 @@ class System:
             file_handle: Open file handle to write to
             caps_file: Path to caps file to read from
         """
+        # fix_ends: uncut models get their ".caps.pdb" as a plain copy of the Chimera model
+        # (CrosslinkDetector.create_caps_files), stray TERs included -> same TER normalisation as below.
         try:
-            with open(caps_file, 'r') as caps_file_obj:
-                content_written = False
-                for line in caps_file_obj:
-                    if line.startswith(self.is_line) or line.startswith("TER"):
-                        content_written = True
-                        # Convert HETATM to ATOM
-                        if line.startswith('HETATM'):
-                            line = 'ATOM  ' + line[6:]
-                        # Ensure line has content and proper length
-                        if len(line.rstrip()) > 0:
-                            if len(line) > 81:
-                                line = line[:80] + '\n'
-                            file_handle.write(line)
-                    elif line.startswith(("END", "ENDMDL")):
-                        break
-                
-                if not content_written:
-                    LOG.warning(f"No atom records found in caps file: {caps_file}")
+            if not self._copy_atoms_normalised_ter(file_handle, caps_file):
+                LOG.warning(f"No atom records found in caps file: {caps_file}")
         except Exception as e:
             LOG.error(f"Error reading caps file {caps_file}: {str(e)}")
+
+    def _copy_atoms_normalised_ter(self, file_handle, src) -> bool:
+        """
+        Copy ATOM/HETATM/ANISOU records of `src` (HETATM -> ATOM, max 80 chars) and write TER records only at
+        real chain ends (fix_ends): input TERs are dropped; a TER follows OXT or the NME cap (as in
+        Caps.write_caps), is inserted where the chain identifier changes, and closes the last chain.
+        Returns True if any atom record was written.
+        """
+        written = False
+        last_chain, need_ter = None, False
+        with open(src, 'r') as fin:
+            for line in fin:
+                if line.startswith("TER"):
+                    continue
+                if line.startswith(self.is_line):
+                    if line.startswith('HETATM'):
+                        line = 'ATOM  ' + line[6:]
+                    if len(line.rstrip()) == 0:
+                        continue
+                    if len(line) > 81:
+                        line = line[:80] + '\n'
+                    chain = line[21] if len(line) > 21 else None
+                    if need_ter and chain != last_chain:
+                        file_handle.write("TER   \n")
+                    file_handle.write(line)
+                    written = True
+                    last_chain, need_ter = chain, True
+                    if line[13:16] == "OXT" or (line[17:20] == "NME" and line[12:16] == "3HH3"):
+                        file_handle.write("TER   \n")
+                        need_ter = False
+                elif line.startswith(("END", "ENDMDL")):
+                    break
+        if need_ter:
+            file_handle.write("TER   \n")
+        return written
 
     def _write_model_file_content(self, file_handle, model_file):
         """
@@ -347,20 +368,15 @@ class System:
             file_handle: Open file handle to write to
             model_file: Path to model file to read from
         """
+        # TER records of the input are NOT copied (fix_ends): these files come straight from Chimera
+        # (uncut models need no caps), and Chimera writes a TER wherever two consecutive residues are not
+        # bonded -- e.g. at the stretched peptide bonds next to PYD residues (C-N 1.8-2.7 A). Those stray
+        # TERs split one chain into several blocks, and every TER-counting reader downstream
+        # (split_by_ter_records, validators, drop-fragment scripts) then mis-assigns the chains.
+        # A TER is written only at a real chain end, as in Caps.write_caps: after OXT / the NME cap, or
+        # where the chain identifier changes; plus one at the end of the model.
         try:
-            with open(model_file, 'r') as model_file_obj:
-                for line in model_file_obj:
-                    if line.startswith(self.is_line) or line.startswith("TER"):
-                        # Convert HETATM to ATOM
-                        if line.startswith('HETATM'):
-                            line = 'ATOM  ' + line[6:]
-                        # Ensure line has content and proper length
-                        if len(line.rstrip()) > 0:
-                            if len(line) > 81:
-                                line = line[:80] + '\n'
-                            file_handle.write(line)
-                    elif line.startswith(("END", "ENDMDL")):
-                        break
+            self._copy_atoms_normalised_ter(file_handle, model_file)
         except Exception as e:
             LOG.error(f"Error reading model file {model_file}: {str(e)}")
 

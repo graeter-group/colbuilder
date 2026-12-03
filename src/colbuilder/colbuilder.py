@@ -626,6 +626,12 @@ async def run_pipeline(config: ColbuilderConfig) -> Dict[str, Path]:
             results["geometry_pdb"] = pdb_path
             results["geometry_system"] = current_system
             LOG.info(f"Geometry generation completed, output PDB: {pdb_path}")
+            # fix_ends: report fragments, unconnected helices and one-sided crosslink clusters
+            try:
+                from colbuilder.core.utils.fibril_check import check_fibril
+                check_fibril(pdb_path)
+            except Exception as e:  # the check must never break a build
+                LOG.warning(f"fibril check failed: {e}")
 
         # Topology Generation
         if config.topology_generator and results["geometry_pdb"]:
