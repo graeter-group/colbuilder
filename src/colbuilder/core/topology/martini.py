@@ -14,6 +14,7 @@ The module requires the Martinize2 tool and custom contact map utilities.
 """
 
 import os
+import re
 import sys
 import subprocess
 import shutil
