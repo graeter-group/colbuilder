@@ -242,18 +242,19 @@ class Martini:
             first_cnt = int(pdb[1][22:26]) - 1
             cnt, cnt_map = 0, 0
             order, map = [], []
-            chain_store = "A"
+            # A TER goes wherever the chain identifier changes. Stepping A -> B -> C instead put
+            # two TERs after the first atom of a model without chain A or B (a single chain C
+            # left at the cut fibril ends), which split that atom off as its own chain.
+            chain_store = None
 
             for line in pdb:
                 if line[0:3] == "TER":
                     continue
 
                 if line[21:22] != chain_store:
-                    order.append("TER\n")
-                    if chain_store == "A":
-                        chain_store = "B"
-                    elif chain_store == "B":
-                        chain_store = "C"
+                    if chain_store is not None:
+                        order.append("TER\n")
+                    chain_store = line[21:22]
 
                 if first_cnt < int(line[22:26]):
                     first_cnt = int(line[22:26])

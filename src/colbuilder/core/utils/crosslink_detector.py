@@ -430,47 +430,67 @@ class CrosslinkDetector:
         Returns:
             List of paths to extracted model files
         """
-        LOG.info("  Splitting PDB by TER records (triple helix pattern)")
-        
+        # fix_ends: models are separated by the chain-identifier sequence, not by counting TERs.
+        # Counting "every 3rd TER = one helix" broke as soon as a chain contained an extra TER (Chimera
+        # writes one at every stretched peptide bond, e.g. next to PYD residues): every following model was
+        # then shifted. Now: TER records only end a chain block; consecutive blocks with the same chain ID
+        # whose residue numbers continue are one chain; a new model starts when the chain ID does not
+        # increase (C -> A) or a chain restarts its numbering. Output: one TER per chain.
+        LOG.info("  Splitting PDB into triple-helix models (chain-ID sequence; TER only ends a chain block)")
+
         extracted_files = []
-        model_num = 0
-        current_model_lines = []
-        ter_count = 0
-        
+        models = []          # list of models, each a list of chains, each a list of atom lines
+        block = []           # atom lines of the current TER/chain block
+
+        def resid(l):
+            try:
+                return int(l[22:26])
+            except ValueError:
+                return None
+
+        def add_block(b):
+            if not b:
+                return
+            ch, first = b[0][21], resid(b[0])
+            if models and models[-1]:
+                prev = models[-1][-1]
+                pch, plast = prev[-1][21], resid(prev[-1])
+                if ch == pch and first is not None and plast is not None and first == plast + 1:
+                    prev.extend(b)           # same chain, numbering continues: split chain, re-join
+                    return
+                if ch > pch:
+                    models[-1].append(b)     # next chain of the same helix
+                    return
+            models.append([b])               # chain ID did not increase -> new helix
+
         try:
             with open(pdb_path, 'r') as f:
                 for line in f:
-                    if line.startswith(('CRYST1', 'END', 'REMARK', 'TITLE', 'HEADER')):
-                        continue
-                    
-                    if line.startswith(('ATOM', 'HETATM', 'TER', 'ANISOU')):
-                        current_model_lines.append(line)
-                        
-                        if line.startswith('TER'):
-                            ter_count += 1
-                            
-                            # Every 3 TERs = complete triple helix model
-                            if ter_count % 3 == 0:
-                                model_file = output_dir / f"{model_num}.pdb"
-                                with open(model_file, 'w') as f_out:
-                                    f_out.writelines(current_model_lines)
-                                    f_out.write("END\n")
-                                
-                                extracted_files.append(model_file)
-                                LOG.debug(f"Extracted model {model_num} ({len(current_model_lines)} lines)")
-                                
-                                current_model_lines = []
-                                model_num += 1
-                
-                if current_model_lines:
-                    model_file = output_dir / f"{model_num}.pdb"
-                    with open(model_file, 'w') as f_out:
-                        f_out.writelines(current_model_lines)
-                        f_out.write("END\n")
-                    extracted_files.append(model_file)
-                    LOG.debug(f"Extracted final model {model_num} ({len(current_model_lines)} lines)")
-            
-            LOG.info(f"Successfully extracted {len(extracted_files)} models to {output_dir}")
+                    if line.startswith(('ATOM', 'HETATM', 'ANISOU')):
+                        if block and line[21] != block[-1][21]:
+                            add_block(block); block = []
+                        block.append(line)
+                    elif line.startswith('TER'):
+                        add_block(block); block = []
+                add_block(block)
+
+            short = 0
+            for model_num, chains in enumerate(models):
+                if len(chains) != 3:
+                    short += 1
+                    LOG.warning(f"  model {model_num}: {len(chains)} chain(s) "
+                                f"({''.join(c[0][21] for c in chains)}) instead of 3 -- fragment at a fibril end?")
+                model_file = output_dir / f"{model_num}.pdb"
+                with open(model_file, 'w') as f_out:
+                    for c in chains:
+                        f_out.writelines(c)
+                        f_out.write("TER   \n")
+                    f_out.write("END\n")
+                extracted_files.append(model_file)
+                LOG.debug(f"Extracted model {model_num} ({sum(len(c) for c in chains)} atom lines)")
+
+            LOG.info(f"Successfully extracted {len(extracted_files)} models to {output_dir}"
+                     + (f" ({short} with != 3 chains)" if short else ""))
             return extracted_files
             
         except Exception as e:
